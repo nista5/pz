@@ -35,6 +35,8 @@ UA = "okhttp/4.12.0"
 KEY = b"cz14RStkN01PVE5w"
 IV = b"WTlEvckd2UR41sdk"
 
+STATUS_ORDER = {"LIVE": 0, "UPCOMING": 1, "ENDED": 2}
+
 
 def http_get(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -226,6 +228,7 @@ def print_events(events, only_status=None):
         if only_status and st != only_status:
             continue
         rows.append((i, st, e, start, end))
+    rows.sort(key=lambda r: (STATUS_ORDER.get(r[1], 99), r[3]))
     print(f"Now: {now:%Y-%m-%d %H:%M:%S} | visible events: {len(visible)}")
     for i, st, e, start, end in rows:
         mark = {"LIVE": "[LIVE]", "UPCOMING": "[UPCOMING]", "ENDED": "[ENDED]"}[st]
@@ -371,6 +374,21 @@ def _to_livezone_match(ev, streams):
     }
 
 
+def _match_sort_key(match):
+    """LIVE first, then UPCOMING, then ENDED; within each group by start time."""
+    prio = STATUS_ORDER.get(match.get("status", ""), 99)
+    try:
+        s = match["eventInfo"]["startTime"]
+        for fmt in ("%d/%m/%Y %I:%M:%S %p", "%d/%m/%Y %H:%M:%S"):
+            try:
+                return (prio, dt.datetime.strptime(s, fmt))
+            except ValueError:
+                continue
+    except Exception:
+        pass
+    return (prio, dt.datetime.max)
+
+
 def build_export(max_workers=6):
     events = fetch_events()
     visible = visible_events(events)
@@ -386,6 +404,8 @@ def build_export(max_workers=6):
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         matches = list(pool.map(process, visible))
 
+    matches.sort(key=_match_sort_key)
+
     live = sum(1 for m in matches if m["status"] == "LIVE")
     upcoming = sum(1 for m in matches if m["status"] == "UPCOMING")
     ended = sum(1 for m in matches if m["status"] == "ENDED")
@@ -393,8 +413,6 @@ def build_export(max_workers=6):
     now = dt.datetime.now()
     return {
         "name": "Live and Upcoming Sports Data",
-        "owner": "LiveZoneTV",
-        "telegram_channel": "https://t.me/LiveZoneTV",
         "last_update_time": now.strftime("%I:%M:%S %p %d-%m-%Y"),
         "total_matches": len(matches),
         "live_match": live,
