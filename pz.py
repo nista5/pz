@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """
 PlayZ TV (com.playz.tv v2.6) API helper - fetch/decrypt live events & streams.
-Supports both the current interceptor-wrapped payloads and the classic format
-(still used by event_cats.txt).
 
 Usage:
-  python playz_live.py live
-  python playz_live.py watch [seconds]
-  python playz_live.py streams <event_id>
-  python playz_live.py play <event_id> [--stream N] [--player ffplay]
+  python pz.py live
+  python pz.py watch [seconds]
+  python pz.py streams <event_id>
+  python pz.py play <event_id> [--stream N] [--player ffplay]
+  python pz.py export [-o live.json]     # LiveZoneTV-format JSON
 
 Key/IV are for the current APK signing certificate:
-  key = cz14RStkN01PVE5w  (derived from SHA-256 of META-INF/PLAYZ-AL.RSA cert DER)
+  key = cz14RStkN01PVE5w
   iv  = WTlEvckd2UR41sdk
 """
 import argparse
 import base64
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from Crypto.Cipher import AES
 
@@ -52,7 +53,6 @@ def _b64_decode(data) -> bytes:
 
 
 def _decrypt_classic(raw) -> bytes:
-    # Base64 -> swap adjacent bytes -> reverse -> Base64 -> AES-128-CBC/PKCS7
     s = _b64_decode(raw).decode("latin1")
     a = list(s)
     for i in range(0, len(a) - 1, 2):
@@ -68,12 +68,6 @@ def _decrypt_classic(raw) -> bytes:
 
 
 def decrypt_payload(raw: bytes) -> bytes:
-    """Decrypt both classic and current interceptor-wrapped upstream payloads.
-
-    Current payloads: swap adjacent chars -> reverse -> Base64 -> strip 'BA@GB'
-    -> classic pipeline. Older payloads (still used by event_cats.txt) decrypt
-    directly with the classic pipeline.
-    """
     text = raw.decode("utf-8", "replace").strip()
     if text.startswith("[") or text.startswith("{"):
         return text.encode("utf-8")
@@ -126,7 +120,6 @@ def event_status(ev, now=None, default_hours=6):
 
 
 def parse_header_suffix(suffix: str):
-    """Parse 'Referer=...&user-agent=...&Cookie=...' into a dict."""
     headers = {}
     if not suffix:
         return headers
@@ -135,7 +128,6 @@ def parse_header_suffix(suffix: str):
         if "=" in part:
             k, v = part.split("=", 1)
             k = k.strip()
-            # normalise common names
             kl = k.lower()
             if kl == "user-agent":
                 k = "User-Agent"
@@ -169,7 +161,6 @@ def resolve_sp(token_api):
 def resolve_embed(token_api):
     body = http_get(token_api["api"]).decode("utf-8", "replace")
     key = token_api.get("link_key") or "playback_url"
-    # try JSON first
     try:
         obj = json.loads(body)
         if isinstance(obj, dict) and obj.get(key):
@@ -267,7 +258,6 @@ def launch_player(player, url, headers):
     elif player == "vlc":
         cmd = [exe]
         if headers:
-            hdr = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
             cmd += ["--http-referrer", headers.get("Referer", ""), "--http-user-agent", headers.get("User-Agent", "")]
         cmd.append(url)
     else:
@@ -304,7 +294,6 @@ def cmd_play(events, idx, stream_no, player):
     streams = cmd_streams(events, idx)
     if not streams:
         return
-    # prefer chosen stream; otherwise first playable non-DRM stream
     candidates = [streams[stream_no - 1]] if stream_no else streams
     for s in candidates:
         if s.get("_drm"):
@@ -315,6 +304,113 @@ def cmd_play(events, idx, stream_no, player):
             launch_player(player, s["_url"], s.get("_headers") or {})
             return
     print("No directly playable non-DRM stream resolved. Use `streams` to inspect resolvers/DRM.")
+
+
+# ---------- LiveZoneTV export format ----------
+
+def _fmt_start(ev):
+    """dd/mm/yyyy HH:MM:SS AM/PM"""
+    try:
+        dt_obj = parse_event_dt(ev.get("date", "01/01/1900"), ev.get("time"))
+        return dt_obj.strftime("%d/%m/%Y %I:%M:%S %p")
+    except Exception:
+        return f"{ev.get('date', '')} {ev.get('time', '')}".strip()
+
+
+def _stable_id(ev):
+    if ev.get("id"):
+        return str(ev["id"])
+    key = "|".join(str(ev.get(k, "")) for k in ("eventName", "teamAName", "teamBName", "date", "time"))
+    return "evt_" + hashlib.md5(key.encode("utf-8")).hexdigest()[:12]
+
+
+def _to_livezone_match(ev, streams):
+    team_a = ev.get("teamAName", "") or ""
+    team_b = ev.get("teamBName", "") or ""
+    event_name = ev.get("event_name") or ev.get("matchName") or f"{team_a} Vs {team_b}"
+
+    evinfo = {
+        "teamA": team_a,
+        "teamB": team_b,
+        "teamAFlag": ev.get("teamAFlag") or ev.get("teamAImage") or "",
+        "teamBFlag": ev.get("teamBFlag") or ev.get("teamBImage") or "",
+        "eventName": ev.get("eventName", "") or "",
+        "event_logo": ev.get("event_logo") or ev.get("eventLogo") or ev.get("logo") or "",
+        "startTime": _fmt_start(ev),
+    }
+
+    out_streams = []
+    for s in streams:
+        url = s.get("_url") or ""
+        if not url and str(s.get("link", "")).startswith("http"):
+            url = str(s["link"]).split("|", 1)[0]
+        if not url:
+            continue  # resolver failed, skip
+        hdr = s.get("_headers") or {}
+        st = {
+            "channel_name": s.get("name", "") or "",
+            "stream_url": url,
+        }
+        if hdr.get("User-Agent"):
+            st["user_agent"] = hdr["User-Agent"]
+        if hdr.get("Referer"):
+            st["referer"] = hdr["Referer"]
+        if s.get("_drm"):
+            st["drm_key"] = s["_drm"]
+        out_streams.append(st)
+
+    status, _, _ = event_status(ev)
+    return {
+        "status": status,
+        "Category": ev.get("category", "") or "",
+        "event_name": event_name,
+        "eventInfo": evinfo,
+        "streams": out_streams,
+        "isHot": bool(ev.get("isHot") or ev.get("hot")),
+        "id": _stable_id(ev),
+    }
+
+
+def build_export(max_workers=6):
+    events = fetch_events()
+    visible = visible_events(events)
+
+    def process(ev):
+        try:
+            streams = resolve_streams(ev)
+        except Exception as ex:
+            print(f"[warn] {ev.get('teamAName')} vs {ev.get('teamBName')}: {ex}", file=sys.stderr)
+            streams = []
+        return _to_livezone_match(ev, streams)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        matches = list(pool.map(process, visible))
+
+    live = sum(1 for m in matches if m["status"] == "LIVE")
+    upcoming = sum(1 for m in matches if m["status"] == "UPCOMING")
+    ended = sum(1 for m in matches if m["status"] == "ENDED")
+
+    now = dt.datetime.now()
+    return {
+        "name": "Live and Upcoming Sports Data",
+        "owner": "LiveZoneTV",
+        "telegram_channel": "https://t.me/LiveZoneTV",
+        "last_update_time": now.strftime("%I:%M:%S %p %d-%m-%Y"),
+        "total_matches": len(matches),
+        "live_match": live,
+        "upcoming_match": upcoming,
+        "ended_match": ended,
+        "matches": matches,
+    }
+
+
+def cmd_export(output_path):
+    data = build_export()
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    print(f"Wrote {output_path}: total={data['total_matches']} "
+          f"live={data['live_match']} upcoming={data['upcoming_match']} ended={data['ended_match']}",
+          file=sys.stderr)
 
 
 def main():
@@ -331,6 +427,8 @@ def main():
     p.add_argument("event_id", type=int)
     p.add_argument("--stream", type=int, default=None)
     p.add_argument("--player", default="ffplay")
+    e = sub.add_parser("export")
+    e.add_argument("-o", "--output", default="live.json")
     args = ap.parse_args()
 
     if args.cmd == "watch":
@@ -340,6 +438,8 @@ def main():
             print_events(events, only_status="LIVE")
             print(f"\nRefreshing in {args.seconds}s ... Ctrl+C to stop")
             time.sleep(args.seconds)
+    elif args.cmd == "export":
+        cmd_export(args.output)
     else:
         events = fetch_events()
         if args.cmd == "live":
