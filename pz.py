@@ -7,7 +7,7 @@ Usage:
   python pz.py watch [seconds]
   python pz.py streams <event_id>
   python pz.py play <event_id> [--stream N] [--player ffplay]
-  python pz.py export [-o live.json]     # LiveZoneTV-format JSON
+  python pz.py export [-o live.json]     
 
 Key/IV are for the current APK signing certificate:
   key = cz14RStkN01PVE5w
@@ -309,7 +309,6 @@ def cmd_play(events, idx, stream_no, player):
     print("No directly playable non-DRM stream resolved. Use `streams` to inspect resolvers/DRM.")
 
 
-# ---------- LiveZoneTV export format ----------
 
 def _fmt_start(ev):
     """dd/mm/yyyy HH:MM:SS AM/PM"""
