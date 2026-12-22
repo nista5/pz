@@ -1,0 +1,59 @@
+name: PlayZ DAO
+
+on:
+  schedule:
+    # Every 15 minutes (UTC). GitHub may delay scheduled runs.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "pz.py command to run"
+        required: true
+        default: "live"
+        type: choice
+        options:
+          - live
+          - streams
+      event_id:
+        description: "Event id (only used by 'streams')"
+        required: false
+        default: "1"
+
+concurrency:
+  group: playz-dao
+  cancel-in-progress: true
+
+jobs:
+  dao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Run pz.py
+        id: run
+        run: |
+          set -o pipefail
+          if [ "${{ github.event.inputs.command || 'live' }}" = "streams" ]; then
+            python pz.py streams "${{ github.event.inputs.event_id || 1 }}" | tee out.txt
+          else
+            python pz.py live | tee out.txt
+          fi
+
+      - name: Upload output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playz-output-${{ github.run_number }}
+          path: out.txt
+          retention-days: 7
