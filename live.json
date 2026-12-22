@@ -1,6 +1,6 @@
 {
   "name": "Live and Upcoming Sports Data",
-  "last_update_time": "02:49:46 PM 22-12-2026",
+  "last_update_time": "02:59:46 PM 22-12-2026",
   "total_matches": 63,
   "live_match": 4,
   "upcoming_match": 49,
@@ -154,6 +154,14 @@
           "stream_url": "https://livetv.hotstar.com/mp2/gec-india-1540068280/e8c0ed405e544793a1f827c477839581/index.mpd?",
           "referer": "https://www.hotstar.com/",
           "drm_key": "4634b32328f242e3be51c3e06cde0000:42e90ab215bf4a438b55851b5e0f50dc"
+        },
+        {
+          "channel_name": "SKY SPORT NZ FHD",
+          "stream_url": "https://testleaf.papacito.cfd/m3u/696473/live.m3u8?ft=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzbHVnIjoiNjk2NDczIiwiaWF0IjoxNzk3OTUwNjU4LCJleHAiOjE3OTc5Nzk0NTgsImlwIjoiMTU3LjQ4Ljc1LjYxIiwidWlkIjoiMzRmNzk5MGQtMmJjYi00YzMyLTg5Y2ItOTQyYzNhOTJkMTNmIn0.SV9NlJJRQRdQOwtR5LCvPPXjG3FBfPNYu-9fMs4BZWY"
+        },
+        {
+          "channel_name": "STAR SPORTS FHD",
+          "stream_url": "https://spchown.bondsplive.site/852142/logosp.webp?&e=.m3u8"
         }
       ],
       "isHot": true,
