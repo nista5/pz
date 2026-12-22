@@ -2,22 +2,27 @@ name: PlayZ DAO
 
 on:
   schedule:
-    # Every 15 minutes (UTC). GitHub may delay scheduled runs.
+    # Every 15 minutes (UTC). GitHub may delay scheduled runs by a few minutes.
     - cron: "*/15 * * * *"
+
   workflow_dispatch:
     inputs:
       command:
-        description: "pz.py command to run"
+        description: "pz.py command"
         required: true
-        default: "live"
+        default: "export"
         type: choice
         options:
+          - export
           - live
           - streams
       event_id:
         description: "Event id (only used by 'streams')"
         required: false
         default: "1"
+
+permissions:
+  contents: write       # needed to commit live.json back
 
 concurrency:
   group: playz-dao
@@ -26,34 +31,96 @@ concurrency:
 jobs:
   dao:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+
     steps:
+      # ---------- 1. Checkout ----------
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
+      # ---------- 2. Python ----------
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
 
-      - name: Install deps
+      - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # ---------- 3. Run pz.py ----------
       - name: Run pz.py
         id: run
+        shell: bash
         run: |
-          set -o pipefail
-          if [ "${{ github.event.inputs.command || 'live' }}" = "streams" ]; then
-            python pz.py streams "${{ github.event.inputs.event_id || 1 }}" | tee out.txt
-          else
-            python pz.py live | tee out.txt
-          fi
+          set -euo pipefail
+          CMD="${{ github.event.inputs.command || 'export' }}"
+          ID="${{ github.event.inputs.event_id || '1' }}"
+          echo "running: pz.py $CMD"
+          case "$CMD" in
+            export)
+              python pz.py export -o live.json
+              ;;
+            live)
+              python pz.py live | tee live.txt
+              ;;
+            streams)
+              python pz.py streams "$ID" | tee streams.txt
+              ;;
+            *)
+              echo "unknown command: $CMD" >&2
+              exit 1
+              ;;
+          esac
 
-      - name: Upload output
+      # ---------- 4. Nice summary in Actions UI ----------
+      - name: Summary
+        if: ${{ (github.event.inputs.command || 'export') == 'export' }}
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("live.json"))
+          print("### PlayZ Live Data Summary\n")
+          print(f"- **Last update:** {d['last_update_time']}")
+          print(f"- **Total matches:** {d['total_matches']}")
+          print(f"- **LIVE:** {d['live_match']}")
+          print(f"- **UPCOMING:** {d['upcoming_match']}")
+          print(f"- **ENDED:** {d['ended_match']}\n")
+          print("#### LIVE matches\n")
+          print("| Category | Event | Streams |")
+          print("|---|---|---|")
+          for m in d["matches"]:
+              if m["status"] == "LIVE":
+                  print(f"| {m['Category']} | {m['event_name']} | {len(m['streams'])} |")
+          PY
+
+      # ---------- 5. Upload artifact ----------
+      - name: Upload artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playz-output-${{ github.run_number }}
-          path: out.txt
+          path: |
+            live.json
+            live.txt
+            streams.txt
+          if-no-files-found: ignore
           retention-days: 7
+
+      # ---------- 6. Commit live.json back to main ----------
+      - name: Commit live.json
+        if: ${{ (github.event.inputs.command || 'export') == 'export' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add live.json
+          if git diff --cached --quiet; then
+            echo "No changes to live.json"
+          else
+            git commit -m "chore(data): update live.json [skip ci]"
+            git push
+          fi
